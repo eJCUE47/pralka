@@ -1,0 +1,205 @@
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+
+// Jeśli ekran LCD nie wyświetla tekstu, zmień 0x27 na 0x20
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// Piny podłączeń
+const int pinPrzycisk = 7;     // Przycisk START / STOP (zwarty do GND po wciśnięciu)
+const int pinSilnik = 8;       // Sterowanie przekaźnikiem / silnikiem
+const int pinPotencjometr = A0; // Potencjometr wyboru trybu (0..1023)
+
+// Dostępne tryby pracy pralki:
+// TRYB 1: WOLNY     -> delikatne/wolniejsze pranie
+// TRYB 2: SZYBKI    -> szybkie pranie
+// TRYB 3: BAWELNA   -> standardowy cykl dla bawełny
+// TRYB 4: WYLACZONY -> tryb wyłączony (silnik nie pracuje)
+enum Stan {
+  STAN_WYBOR,    // Wybór trybu pokrętłem (oczekiwanie na przycisk)
+  STAN_WOLNY,    // TRYB 1: WOLNY (silnik włączony)
+  STAN_SZYBKI,   // TRYB 2: SZYBKI (silnik włączony)
+  STAN_BAWELNA,  // TRYB 3: BAWELNA (silnik włączony)
+  STAN_WYLACZONY // TRYB 4: WYLACZONY (silnik wyłączony)
+};
+
+Stan aktualnyStan = STAN_WYBOR;
+Stan poprzedniStan = STAN_WYLACZONY;
+int poprzedniTryb = -1;
+
+int poprzedniStanPrzycisku = HIGH;
+unsigned long czasStart = 0;
+
+// Odczytuje wartość z potencjometru (0..1023) i zwraca tryb 1..4:
+// 1 = WOLNY
+// 2 = SZYBKI
+// 3 = BAWELNA
+// 4 = WYLACZONY
+int pobierzTrybZPotencjometru() {
+  int odczyt = analogRead(pinPotencjometr); // Zakres 0..1023
+
+  if (odczyt < 256) {
+    return 1; // TRYB 1: WOLNY
+  } else if (odczyt < 512) {
+    return 2; // TRYB 2: SZYBKI
+  } else if (odczyt < 768) {
+    return 3; // TRYB 3: BAWELNA
+  } else {
+    return 4; // TRYB 4: WYLACZONY
+  }
+}
+
+void rysujEkranWyboru(int tryb) {
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Tryb: ");
+
+  // TRYB 1: WOLNY
+  if (tryb == 1) {
+    lcd.print("1. WOLNY");
+  }
+  // TRYB 2: SZYBKI
+  else if (tryb == 2) {
+    lcd.print("2. SZYBKI");
+  }
+  // TRYB 3: BAWELNA
+  else if (tryb == 3) {
+    lcd.print("3. BAWELNA");
+  }
+  // TRYB 4: WYLACZONY
+  else {
+    lcd.print("4. WYLACZONY");
+  }
+
+  lcd.setCursor(0, 1);
+  lcd.print("Kliknij = START");
+}
+
+void rysujEkranPracy(const char* nazwaTrybu) {
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("PRACA SILNIKA:");
+  lcd.setCursor(0, 1);
+  lcd.print(nazwaTrybu);
+}
+
+void setup() {
+  pinMode(pinPrzycisk, INPUT_PULLUP); // Wewnętrzny pull-up: wciśnięcie daje LOW
+  pinMode(pinSilnik, OUTPUT);
+  digitalWrite(pinSilnik, LOW);
+
+  lcd.init();
+  lcd.backlight();
+
+  int startTryb = pobierzTrybZPotencjometru();
+  rysujEkranWyboru(startTryb);
+  poprzedniTryb = startTryb;
+  poprzedniStan = aktualnyStan;
+}
+
+void loop() {
+  // Wykrycie pojedynczego wciśnięcia przycisku (przejście HIGH -> LOW)
+  int stanPrzycisku = digitalRead(pinPrzycisk);
+  bool wcisnietoPrzycisk = (stanPrzycisku == LOW && poprzedniStanPrzycisku == HIGH);
+  poprzedniStanPrzycisku = stanPrzycisku;
+
+  int wybranyTryb = pobierzTrybZPotencjometru();
+
+  switch (aktualnyStan) {
+    case STAN_WYBOR:
+      // W trybie wyboru silnik jest zatrzymany
+      digitalWrite(pinSilnik, LOW);
+
+      // Odśwież ekran, gdy zmienisz tryb pokrętłem lub wrócisz do wyboru
+      if (wybranyTryb != poprzedniTryb || aktualnyStan != poprzedniStan) {
+        rysujEkranWyboru(wybranyTryb);
+        poprzedniTryb = wybranyTryb;
+        poprzedniStan = aktualnyStan;
+      }
+
+      // Wciśnięcie przycisku uruchamia tryb wskazany pokrętłem
+      if (wcisnietoPrzycisk) {
+        delay(120); // Krótki debouncing styków przycisku
+        czasStart = millis();
+
+        if (wybranyTryb == 1) {
+          // TRYB 1: WOLNY -> włącza silnik
+          aktualnyStan = STAN_WOLNY;
+          digitalWrite(pinSilnik, HIGH);
+          rysujEkranPracy("1. WOLNY");
+        } else if (wybranyTryb == 2) {
+          // TRYB 2: SZYBKI -> włącza silnik
+          aktualnyStan = STAN_SZYBKI;
+          digitalWrite(pinSilnik, HIGH);
+          rysujEkranPracy("2. SZYBKI");
+        } else if (wybranyTryb == 3) {
+          // TRYB 3: BAWELNA -> włącza silnik
+          aktualnyStan = STAN_BAWELNA;
+          digitalWrite(pinSilnik, HIGH);
+          rysujEkranPracy("3. BAWELNA");
+        } else {
+          // TRYB 4: WYLACZONY -> silnik pozostaje wyłączony
+          aktualnyStan = STAN_WYLACZONY;
+          digitalWrite(pinSilnik, LOW);
+          lcd.clear();
+          lcd.setCursor(0, 0);
+          lcd.print("TRYB 4: WYLACZONY");
+          lcd.setCursor(0, 1);
+          lcd.print("Silnik STOP");
+        }
+
+        poprzedniStan = aktualnyStan;
+      }
+      break;
+
+    case STAN_WOLNY:
+      // TRYB 1: WOLNY (czas pracy np. 6000 ms)
+      if (wcisnietoPrzycisk || (millis() - czasStart >= 6000)) {
+        digitalWrite(pinSilnik, LOW);
+        lcd.clear();
+        lcd.print("Koniec: 1. WOLNY");
+        delay(1000);
+        aktualnyStan = STAN_WYBOR;
+        poprzedniTryb = -1;
+        poprzedniStan = STAN_WYLACZONY;
+      }
+      break;
+
+    case STAN_SZYBKI:
+      // TRYB 2: SZYBKI (czas pracy np. 3500 ms)
+      if (wcisnietoPrzycisk || (millis() - czasStart >= 3500)) {
+        digitalWrite(pinSilnik, LOW);
+        lcd.clear();
+        lcd.print("Koniec: 2. SZYBKI");
+        delay(1000);
+        aktualnyStan = STAN_WYBOR;
+        poprzedniTryb = -1;
+        poprzedniStan = STAN_WYLACZONY;
+      }
+      break;
+
+    case STAN_BAWELNA:
+      // TRYB 3: BAWELNA (czas pracy np. 5000 ms)
+      if (wcisnietoPrzycisk || (millis() - czasStart >= 5000)) {
+        digitalWrite(pinSilnik, LOW);
+        lcd.clear();
+        lcd.print("Koniec: 3. BAWELNA");
+        delay(1000);
+        aktualnyStan = STAN_WYBOR;
+        poprzedniTryb = -1;
+        poprzedniStan = STAN_WYLACZONY;
+      }
+      break;
+
+    case STAN_WYLACZONY:
+      // TRYB 4: WYLACZONY (krótki komunikat i powrót do wyboru trybu)
+      digitalWrite(pinSilnik, LOW);
+      if (wcisnietoPrzycisk || (millis() - czasStart >= 1500)) {
+        aktualnyStan = STAN_WYBOR;
+        poprzedniTryb = -1;
+        poprzedniStan = STAN_WYLACZONY;
+      }
+      break;
+  }
+
+  delay(15);
+}
